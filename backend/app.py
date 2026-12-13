@@ -8,7 +8,7 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-
+# hhhh
 def get_conn():
     """Ouvre une connexion PostgreSQL. Tous les paramètres viennent de l'environnement."""
     return psycopg2.connect(
