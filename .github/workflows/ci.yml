@@ -1,0 +1,82 @@
+# À placer dans .github/workflows/trivy-zap.yml
+name: CI - Trivy et ZAP
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Valeurs jetables : la base n'existe que pendant le job
+  POSTGRES_DB: taskflow
+  POSTGRES_USER: taskflow
+  POSTGRES_PASSWORD: ci-only-password
+  HTTP_PORT: "8080"
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Préparer le dossier des rapports
+        run: mkdir -p reports && chmod 777 reports
+
+      - name: Trivy - code, secrets et configuration (rapport)
+        run: |
+          docker run --rm -v "$PWD:/src" -v trivy-cache:/root/.cache/ "$TRIVY_IMAGE" \
+            fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL \
+            --format table --output /src/reports/trivy-fs.txt /src
+
+      - name: Construire les images
+        run: docker compose build --pull
+
+      - name: Trivy - images (rapports)
+        run: |
+          for s in backend frontend nginx; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v trivy-cache:/root/.cache/ -v "$PWD/reports:/reports" "$TRIVY_IMAGE" \
+              image --severity HIGH,CRITICAL --format table \
+              --output "/reports/trivy-$s.txt" "taskflow-$s:1.0.0"
+          done
+
+      - name: Démarrer l'application
+        run: docker compose up -d --wait --wait-timeout 180
+
+      - name: ZAP - scan baseline
+        run: |
+          docker run --rm --network host -v "$PWD/reports:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t "http://localhost:$HTTP_PORT" \
+            -r zap.html -J zap.json -I
+
+      - name: Trivy - bloquer sur les failles critiques corrigeables
+        run: |
+          failed=0
+          for s in backend frontend nginx; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v trivy-cache:/root/.cache/ "$TRIVY_IMAGE" \
+              image --severity CRITICAL --ignore-unfixed --exit-code 1 "taskflow-$s:1.0.0" || failed=1
+          done
+          exit $failed
+
+      - name: Logs en cas d'échec
+        if: failure()
+        run: docker compose logs
+
+      - name: Publier les rapports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rapports-securite
+          path: reports/
+
+      - name: Arrêter l'application
+        if: always()
+        run: docker compose down -v
