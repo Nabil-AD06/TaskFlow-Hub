@@ -1,0 +1,93 @@
+stages:
+  - validate
+  - integration
+
+variables:
+  DOCKER_HOST: tcp://docker:2376
+  DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_TLS_VERIFY: "1"
+  DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
+  POSTGRES_DB: taskflow
+  POSTGRES_USER: taskflow
+  POSTGRES_PASSWORD: "ci_test_password"
+  HTTP_PORT: "8080"
+
+# Vérifie la syntaxe Python et construit le frontend Vue.
+validate:
+  stage: validate
+  image: python:3.12-slim
+  before_script:
+    - python -m pip install --upgrade pip
+    - pip install -r backend/requirements.txt
+  script:
+    - python -m py_compile backend/app.py
+    - |
+      if ! command -v node >/dev/null 2>&1; then
+        echo "Node.js sera vérifié dans le job frontend_build"
+      fi
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+
+frontend_build:
+  stage: validate
+  image: node:20-alpine
+  script:
+    - cd frontend
+    - npm install
+    - npm run build
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
+
+# Démarre les 4 services avec Docker Compose et vérifie l'API REST.
+# Le runner GitLab doit autoriser le mode privileged pour Docker-in-Docker.
+integration:
+  stage: integration
+  image: docker:27-cli
+  services:
+    - name: docker:27-dind
+      alias: docker
+      command: ["--tls=true"]
+  before_script:
+    - apk add --no-cache curl
+    - |
+      cat > .env <<EOF
+      POSTGRES_DB=${POSTGRES_DB}
+      POSTGRES_USER=${POSTGRES_USER}
+      POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      HTTP_PORT=${HTTP_PORT}
+      EOF
+    - docker info
+  script:
+    - docker compose up -d --build
+    - |
+      echo "Attente de TaskFlow..."
+      for i in $(seq 1 30); do
+        if curl --fail --silent http://docker:8080/api/health; then
+          echo "TaskFlow est opérationnel."
+          break
+        fi
+        if [ "$i" -eq 30 ]; then
+          echo "TaskFlow n'est pas devenu disponible."
+          docker compose ps
+          docker compose logs
+          exit 1
+        fi
+        sleep 5
+      done
+    - |
+      echo "Test de création d'une tâche..."
+      response=$(curl --fail --silent --show-error \
+        -H "Content-Type: application/json" \
+        -d '{"title":"Test CI GitLab","description":"Créée automatiquement par le pipeline"}' \
+        http://docker:8080/api/tasks)
+      echo "$response"
+      echo "$response" | grep -q '"title":"Test CI GitLab"'
+    - |
+      echo "Test de lecture des tâches..."
+      curl --fail --silent --show-error http://docker:8080/api/tasks
+    - docker compose ps
+  after_script:
+    - docker compose logs || true
+    - docker compose down -v || true
+  rules:
+    - if: '$CI_COMMIT_BRANCH'
