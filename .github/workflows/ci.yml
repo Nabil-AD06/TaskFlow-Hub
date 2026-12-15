@@ -24,25 +24,25 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      # 1. Récupération du code source
+      # 1. Checkout
       - name: Checkout
         uses: actions/checkout@v5
 
-      # 2. Préparation des rapports
+      # 2. Préparer les rapports
       - name: Préparer les rapports
         run: |
           mkdir -p reports
           chmod 777 reports
 
-      # 3. Construction des images Docker
+      # 3. Construire les images Docker
       - name: Construire les images
         run: docker compose build --pull
 
-      # 4. Démarrage de l'application
+      # 4. Démarrer l'application
       - name: Démarrer l'application
         run: docker compose up -d --wait --wait-timeout 180
 
-      # 5. Scan de sécurité OWASP ZAP
+      # 5. Scan OWASP ZAP en mode classique
       - name: ZAP - scan baseline
         continue-on-error: true
         run: |
@@ -50,22 +50,23 @@ jobs:
             -v "$PWD/reports:/zap/wrk:rw" \
             "$ZAP_IMAGE" \
             zap-baseline.py \
+            --autooff \
             -t "http://localhost:$HTTP_PORT" \
-            -r /zap/wrk/zap.html \
-            -J /zap/wrk/zap.json \
+            -r zap.html \
+            -J zap.json \
             -I
 
-      # 6. Vérification des rapports
+      # 6. Vérifier les rapports générés
       - name: Vérifier le rapport ZAP
         if: always()
         run: |
           echo "Contenu du dossier reports :"
           ls -lah reports/
 
-          if [ -f reports/zap.html ] && [ -f reports/zap.json ]; then
+          if [ -s reports/zap.html ] && [ -s reports/zap.json ]; then
             echo "SUCCESS: Les deux rapports ZAP existent."
           else
-            echo "::error::Un ou plusieurs rapports ZAP sont absents."
+            echo "::error::Rapports ZAP absents ou vides."
             exit 1
           fi
 
@@ -74,7 +75,7 @@ jobs:
         if: failure()
         run: docker compose logs
 
-      # 8. Publication des rapports
+      # 8. Publier les rapports de sécurité
       - name: Publier les rapports de sécurité
         if: always()
         uses: actions/upload-artifact@v6
@@ -84,7 +85,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # 9. Arrêt de l'application
+      # 9. Arrêter l'application
       - name: Arrêter l'application
         if: always()
         run: docker compose down -v
