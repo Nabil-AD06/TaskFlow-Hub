@@ -1,5 +1,4 @@
-
-name: CI - ZAP - IntelliOps Agent
+name: CI - ZAP + SonarQube - IntelliOps Agent
 
 on:
   push:
@@ -18,6 +17,54 @@ env:
   ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:stable
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Job 1 (nouveau) : analyse de la qualité du code avec SonarQube / SonarCloud
+  # ---------------------------------------------------------------------------
+  sonarqube:
+    name: SonarQube analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Les secrets ne sont pas disponibles pour les pull requests venant d'un fork
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      SONAR_PROJECT_KEY: "Nabil-AD06_TaskFlow-Hub"      # ex : Nabil-AD06_TaskFlow-Hub
+      SONAR_ORGANIZATION: "nabil-ad06"   # ex : nabil-ad06
+
+    steps:
+      # 1. Checkout (historique complet, recommandé par Sonar)
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # 2. Lancer l'analyse Sonar
+      #    Écrit aussi .scannerwork/report-task.txt (projectKey + ceTaskId)
+      - name: Analyse SonarQube
+        uses: SonarSource/sonarqube-scan-action@v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          # SonarQube Server uniquement (inutile pour SonarCloud) :
+          # SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        with:
+          args: >
+            -Dsonar.projectKey=${{ env.SONAR_PROJECT_KEY }}
+            -Dsonar.organization=${{ env.SONAR_ORGANIZATION }}
+
+      # 3. Publier le rapport pour l'Agent 1
+      #    .scannerwork est un dossier caché : include-hidden-files est OBLIGATOIRE
+      - name: Publier le rapport Sonar pour Agent 1
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: sonar-report
+          path: .scannerwork/report-task.txt
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Job 2 (inchangé) : pipeline de sécurité OWASP ZAP
+  # ---------------------------------------------------------------------------
   security:
     name: Security pipeline
     runs-on: ubuntu-latest
